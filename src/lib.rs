@@ -490,3 +490,110 @@ mod tests {
         assert_eq!(game.players[0].tokens[2], YARD);
     }
 }
+
+
+/// Stable C ABI consumed by the C++ Android NativeActivity frontend.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MlSnapshot {
+    pub player_count: u32,
+    pub current_player: u32,
+    /// 0 = awaiting a roll, 1 = awaiting token selection, 2 = game over.
+    pub phase: u32,
+    /// -1 when no roll is pending; otherwise 1..=6.
+    pub dice: i32,
+    /// -1 while there is no winner; otherwise the winning player index.
+    pub winner: i32,
+    pub consecutive_sixes: u32,
+    pub legal_mask: u32,
+    /// Four token positions per player, flattened as player * 4 + token.
+    pub token_progress: [i32; 16],
+    pub finished_count: [u32; 4],
+}
+
+#[no_mangle]
+pub extern "C" fn ml_game_new(player_count: u32) -> *mut Game {
+    Box::into_raw(Box::new(Game::new(player_count as usize)))
+}
+
+#[no_mangle]
+pub extern "C" fn ml_game_destroy(game: *mut Game) {
+    if !game.is_null() {
+        // The pointer is created only by ml_game_new and is consumed exactly once here.
+        unsafe {
+            drop(Box::from_raw(game));
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ml_game_snapshot(game: *const Game, output: *mut MlSnapshot) -> i32 {
+    if game.is_null() || output.is_null() {
+        return 1;
+    }
+
+    let game = unsafe { &*game };
+    let mut snapshot = MlSnapshot {
+        player_count: game.players.len() as u32,
+        current_player: game.current_player as u32,
+        phase: match game.phase {
+            Phase::AwaitRoll => 0,
+            Phase::AwaitToken => 1,
+            Phase::GameOver => 2,
+        },
+        dice: game.dice.map(i32::from).unwrap_or(-1),
+        winner: game.winner.map(|color| color.index() as i32).unwrap_or(-1),
+        consecutive_sixes: game.consecutive_sixes as u32,
+        legal_mask: 0,
+        token_progress: [YARD as i32; 16],
+        finished_count: [0; 4],
+    };
+
+    for (player_index, player) in game.players.iter().enumerate() {
+        snapshot.finished_count[player_index] = player.finished_count() as u32;
+        for (token_index, &progress) in player.tokens.iter().enumerate() {
+            snapshot.token_progress[player_index * TOKEN_COUNT + token_index] = progress as i32;
+        }
+    }
+
+    for token_index in game.legal_moves() {
+        snapshot.legal_mask |= 1u32 << token_index;
+    }
+
+    unsafe {
+        *output = snapshot;
+    }
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn ml_game_roll(game: *mut Game, roll: u32) -> i32 {
+    if game.is_null() {
+        return 1;
+    }
+    if !(1..=6).contains(&roll) {
+        return 2;
+    }
+
+    let game = unsafe { &mut *game };
+    match game.roll_dice(roll as u8) {
+        Ok(()) => 0,
+        Err(_) => 3,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ml_game_move(game: *mut Game, token_index: u32) -> i32 {
+    if game.is_null() {
+        return 1;
+    }
+    if token_index >= TOKEN_COUNT as u32 {
+        return 2;
+    }
+
+    let game = unsafe { &mut *game };
+    match game.move_token(token_index as usize) {
+        Ok(_) => 0,
+        Err(_) => 3,
+    }
+}

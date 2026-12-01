@@ -1,21 +1,21 @@
+[workspace]
+members = ["tools/apk_packager"]
+resolver = "2"
+
 [package]
 name = "master-ludo"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "A Rust-only, offline Ludo board game"
+description = "A native Rust and C++ Android Ludo game"
 license = "MIT"
 
-[dependencies]
-macroquad = "0.4.16"
+[lib]
+name = "master_ludo"
+crate-type = ["staticlib", "rlib"]
 
-[package.metadata.android]
-package_name = "com.akaswising.masterludo"
-label = "Master Ludo"
-android_version = 35
-target_sdk_version = 35
-min_sdk_version = 23
-build_targets = ["armv7-linux-androideabi", "aarch64-linux-android"]
-
-[package.metadata.android.activity_attributes]
-"android:exported" = "true"
-"android:screenOrientation" = "portrait"
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = "symbols"

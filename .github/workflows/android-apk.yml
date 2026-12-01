@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Native Rust and C++ Android APK
 
 on:
   push:
@@ -9,8 +9,9 @@ permissions:
   contents: write
 
 jobs:
-  android-apk:
+  native-android:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -18,111 +19,97 @@ jobs:
       - name: Set up Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
+          targets: aarch64-linux-android, armv7-linux-androideabi
           components: rustfmt
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
-      - name: Run Rust game and rules tests
-        run: cargo test --all-targets
+      - name: Run Rust rule-engine and packager tests
+        run: cargo test --workspace --all-targets
 
-      - name: Normalize lockfile for legacy cargo-apk parser
+      - name: Download Android NDK without Java or Android SDK
+        shell: bash
         run: |
-          if grep -q '^version = 4$' Cargo.lock; then
-            sed -i 's/^version = 4$/version = 3/' Cargo.lock
-          fi
+          set -euo pipefail
+          curl --fail --location --retry 5 \
+            https://dl.google.com/android/repository/android-ndk-r30-linux.zip \
+            --output "$RUNNER_TEMP/android-ndk.zip"
+          echo "5107f898313790e449e87eee2183d9a20602dee9  $RUNNER_TEMP/android-ndk.zip" | sha1sum --check -
+          mkdir -p "$RUNNER_TEMP/ndk"
+          unzip -q "$RUNNER_TEMP/android-ndk.zip" -d "$RUNNER_TEMP/ndk"
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/ndk/android-ndk-r30" >> "$GITHUB_ENV"
 
-      - name: Set up Java 8 for cargo-apk javac
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '8'
-
-      - name: Save Java 8 path
-        run: echo "JAVA8_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
-
-      - name: Set up Java 17 for Android D8
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Save Java 17 path
-        run: echo "JAVA17_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-
-      - name: Verify Android SDK and both JDKs
+      - name: Build Rust rules engine for ARM64 and ARMv7
+        shell: bash
         run: |
-          test -n "$ANDROID_HOME"
-          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
-          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt"
-          test -f "$JAVA8_HOME/jre/lib/rt.jar"
-          test -x "$JAVA8_HOME/bin/javac"
-          test -x "$JAVA17_HOME/bin/java"
-          "$JAVA8_HOME/bin/javac" -version
-          "$JAVA17_HOME/bin/java" -version
+          set -euo pipefail
+          cargo build --lib --release --target aarch64-linux-android
+          cargo build --lib --release --target armv7-linux-androideabi
 
-      - name: Build release APK with compatible Rust and Java toolchains
+      - name: Compile C++ NativeActivity for ARM64 and ARMv7
+        shell: bash
         run: |
-          docker run --rm \
-            -v "${{ github.workspace }}:/root/src" \
-            -v "$ANDROID_HOME:/opt/android-sdk-linux" \
-            -v "$JAVA8_HOME:/opt/jdk8:ro" \
-            -v "$JAVA17_HOME:/opt/jdk17:ro" \
-            -w /root/src \
-            -e ANDROID_HOME=/opt/android-sdk-linux \
-            -e ANDROID_SDK_ROOT=/opt/android-sdk-linux \
-            -e JAVA_HOME=/opt/jdk8 \
-            notfl3/cargo-apk /bin/bash -lc '
-              set -eu
-              export JAVA_HOME=/opt/jdk8
-              export PATH="$JAVA_HOME/bin:/opt/android-sdk-linux/platform-tools:$PATH"
-              test -f "$JAVA_HOME/jre/lib/rt.jar"
-              test -f /opt/android-sdk-linux/platforms/android-35/android.jar
+          set -euo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p dist/lib/arm64-v8a dist/lib/armeabi-v7a
 
-              # cargo-quad-apk calls D8 directly on modern build-tools.
-              # Run its original launcher with Java 17; keep Java 8 for javac.
-              for BT_DIR in /opt/android-sdk-linux/build-tools/*; do
-                if [ -x "$BT_DIR/d8" ] && [ ! -x "$BT_DIR/d8.original" ]; then
-                  mv "$BT_DIR/d8" "$BT_DIR/d8.original"
-                  cp /root/src/scripts/android-d8-java17.sh "$BT_DIR/d8"
-                  chmod +x "$BT_DIR/d8"
-                fi
-              done
+          "$TOOLCHAIN/aarch64-linux-android24-clang++" \
+            -std=c++17 -O2 -fPIC -fvisibility=hidden -shared \
+            android/native/ludo_native.cpp \
+            target/aarch64-linux-android/release/libmaster_ludo.a \
+            -Wl,--no-undefined -Wl,-soname,libmasterludo.so \
+            -landroid -llog -lEGL -lGLESv2 -ldl -lm -static-libstdc++ \
+            -o dist/lib/arm64-v8a/libmasterludo.so
 
-              rustup toolchain install 1.87.0 --profile minimal
-              rustup target add --toolchain 1.87.0 armv7-linux-androideabi aarch64-linux-android
-              rustup default 1.87.0
-              rustc --version
-              cargo --version
-              cargo quad-apk build --release
-            '
+          "$TOOLCHAIN/armv7a-linux-androideabi24-clang++" \
+            -std=c++17 -O2 -fPIC -fvisibility=hidden -shared \
+            android/native/ludo_native.cpp \
+            target/armv7-linux-androideabi/release/libmaster_ludo.a \
+            -Wl,--no-undefined -Wl,-soname,libmasterludo.so \
+            -landroid -llog -lEGL -lGLESv2 -ldl -lm -latomic -static-libstdc++ \
+            -o dist/lib/armeabi-v7a/libmasterludo.so
 
-      - name: Collect APK
+          "$TOOLCHAIN/llvm-readelf" -h dist/lib/arm64-v8a/libmasterludo.so
+          "$TOOLCHAIN/llvm-readelf" -h dist/lib/armeabi-v7a/libmasterludo.so
+          "$TOOLCHAIN/llvm-nm" -D dist/lib/arm64-v8a/libmasterludo.so | grep ANativeActivity_onCreate
+          "$TOOLCHAIN/llvm-nm" -D dist/lib/armeabi-v7a/libmasterludo.so | grep ANativeActivity_onCreate
+
+      - name: Create temporary signing identity and package APK in Rust
+        shell: bash
         run: |
-          mkdir -p dist
-          find target/android-artifacts/release/apk -type f -name '*.apk' -exec cp -t dist/ {} +
-          test -n "$(find dist -type f -name '*.apk' -print -quit)"
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/master-ludo-signing"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+            -subj "/CN=Master Ludo CI" \
+            -keyout "$RUNNER_TEMP/master-ludo-signing/key.pem" \
+            -out "$RUNNER_TEMP/master-ludo-signing/cert.pem"
+          cat "$RUNNER_TEMP/master-ludo-signing/cert.pem" \
+              "$RUNNER_TEMP/master-ludo-signing/key.pem" \
+            > "$RUNNER_TEMP/master-ludo-signing/signing.pem"
 
-      - name: Upload installable APK
+          cargo run --release --manifest-path tools/apk_packager/Cargo.toml -- \
+            dist/lib/arm64-v8a/libmasterludo.so \
+            dist/lib/armeabi-v7a/libmasterludo.so \
+            "$RUNNER_TEMP/master-ludo-signing/signing.pem" \
+            dist/master-ludo-native.apk
+
+          test -s dist/master-ludo-native.apk
+          sha256sum dist/master-ludo-native.apk
+
+      - name: Upload installable native APK
         uses: actions/upload-artifact@v4
         with:
-          name: master-ludo-android-apk
-          path: dist/*.apk
+          name: master-ludo-native-apk
+          path: dist/master-ludo-native.apk
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish browser-downloadable APK release
+      - name: Publish native APK release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.0
-          name: Master Ludo v0.1.0
+          tag_name: v0.2.0
+          name: Master Ludo v0.2.0 Native Rust + C++
           generate_release_notes: true
-          files: dist/*.apk
+          files: dist/master-ludo-native.apk
           fail_on_unmatched_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,35 +1,33 @@
 # Master Ludo
 
-A touch-friendly, offline Ludo board game written in Rust. The game uses Macroquad for rendering and input; the rules engine is kept separate in `src/lib.rs` so it can be tested independently.
+Master Ludo is a native Android Ludo game with a split Rust/C++ implementation.
 
-## Included in this first version
+## Runtime architecture
 
-- 2–4 local players (pass-and-play)
-- Four tokens per player and a six to leave the yard
-- Dice rolls, legal move selection, and automatic movement when only one token can move
-- Token captures and protected safe squares
-- Exact roll to reach home, extra turns, and the three-consecutive-sixes rule
-- Win detection and quick restart
-- Responsive board drawn directly from Rust code, with no image or JavaScript assets
+- **Rust** (`src/lib.rs`): deterministic Ludo rules engine, state ownership, legal moves, captures, safe squares, six handling, exact-home completion, winner detection, and a small C ABI.
+- **C++17** (`android/native/ludo_native.cpp`): Android NativeActivity lifecycle, input queue, touch handling, OpenGL ES 2 rendering, board drawing, menu, dice display, and token interaction.
+- **No Java source or Java gameplay layer** is included. The APK is packaged and signed with Rust tooling.
 
-## Run on desktop
-
-Install the Rust toolchain, then run:
+## Build and test
 
 ```sh
-cargo run --release
+cargo test --workspace
 ```
 
-Run the rules-engine tests with:
+The GitHub Actions workflow cross-compiles Rust for ARM64 and ARMv7, compiles the C++ NativeActivity with the Android NDK, and packages/signs the APK with the Rust `rust-apk` crate.
 
-```sh
-cargo test
-```
+## Gameplay
 
-## Android
+- 2, 3, or 4 local players (pass-and-play)
+- Four tokens per player
+- Roll six to leave the yard
+- Safe squares and captures
+- Extra turns for six, captures, and reaching home
+- Exact roll to finish
+- Three consecutive sixes pass the turn
+- Automatic move when only one token is legal
+- Restart and return to menu
 
-Macroquad supports Android. Android packaging still requires the Android build toolchain and the platform setup described by the official Macroquad Android guide. This repository currently contains the Rust game source and Cargo manifest; it does not contain a signed APK.
+## Crash diagnostics
 
-## Current scope
-
-This is the first playable offline foundation. Online matchmaking, accounts, chat, cloud saves, bots, sound effects, and network multiplayer are not included yet. The visuals are original and do not reuse Ludo King branding or artwork.
+This replaces the previous Macroquad Activity path with Android NativeActivity and a C++ OpenGL ES frontend. A successful compile is not proof of device compatibility. Validate on physical ARM64 and ARMv7 devices and collect `adb logcat` if a device-specific native crash remains.
