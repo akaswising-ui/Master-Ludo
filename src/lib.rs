@@ -491,7 +491,6 @@ mod tests {
     }
 }
 
-
 /// Stable C ABI consumed by the C++ Android NativeActivity frontend.
 #[repr(C)]
 #[derive(Clone, Copy)]
