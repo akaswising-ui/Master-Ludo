@@ -6,3 +6,4 @@ publish = false
 
 [dependencies]
 apk = { package = "rust-apk", version = "1.0.0" }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
