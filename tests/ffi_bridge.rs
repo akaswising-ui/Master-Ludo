@@ -1,4 +1,6 @@
-use master_ludo::{ml_game_destroy, ml_game_move, ml_game_new, ml_game_roll, ml_game_snapshot, MlSnapshot};
+use master_ludo::{
+    ml_game_destroy, ml_game_move, ml_game_new, ml_game_roll, ml_game_snapshot, MlSnapshot,
+};
 
 #[test]
 fn cpp_abi_round_trip_keeps_rust_as_the_rules_authority() {
