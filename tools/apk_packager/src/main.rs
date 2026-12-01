@@ -29,7 +29,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     builder.native_library(Abi::Arm64V8a, Path::new(&args[1]))?;
     builder.native_library(Abi::ArmeabiV7a, Path::new(&args[2]))?;
-    builder.sign_with(Signer::new(identity)?);
+    builder.sign_with(Signer::new(identity));
     builder.write(Path::new(&args[4]))?;
 
     println!("Created signed native APK: {}", args[4]);
