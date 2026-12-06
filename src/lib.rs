@@ -82,21 +82,22 @@ pub const SAFE_SQUARES: [usize; 8] = [0, 8, 13, 21, 26, 34, 39, 47];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayerColor {
+    Blue,
     Red,
     Green,
     Yellow,
-    Blue,
 }
 
 impl PlayerColor {
-    pub const ALL: [Self; 4] = [Self::Red, Self::Green, Self::Yellow, Self::Blue];
+    /// Clockwise seat order matching the classic board: blue, red, green, yellow.
+    pub const ALL: [Self; 4] = [Self::Blue, Self::Red, Self::Green, Self::Yellow];
 
     pub const fn index(self) -> usize {
         match self {
-            Self::Red => 0,
-            Self::Green => 1,
-            Self::Yellow => 2,
-            Self::Blue => 3,
+            Self::Blue => 0,
+            Self::Red => 1,
+            Self::Green => 2,
+            Self::Yellow => 3,
         }
     }
 
@@ -106,16 +107,16 @@ impl PlayerColor {
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Blue => "BLUE",
             Self::Red => "RED",
             Self::Green => "GREEN",
             Self::Yellow => "YELLOW",
-            Self::Blue => "BLUE",
         }
     }
 
     pub const fn home_lane(self) -> [Pos; 6] {
         match self {
-            Self::Red => [
+            Self::Blue => [
                 Pos::new(1, 7),
                 Pos::new(2, 7),
                 Pos::new(3, 7),
@@ -123,7 +124,7 @@ impl PlayerColor {
                 Pos::new(5, 7),
                 Pos::new(6, 7),
             ],
-            Self::Green => [
+            Self::Red => [
                 Pos::new(7, 1),
                 Pos::new(7, 2),
                 Pos::new(7, 3),
@@ -131,7 +132,7 @@ impl PlayerColor {
                 Pos::new(7, 5),
                 Pos::new(7, 6),
             ],
-            Self::Yellow => [
+            Self::Green => [
                 Pos::new(13, 7),
                 Pos::new(12, 7),
                 Pos::new(11, 7),
@@ -139,7 +140,7 @@ impl PlayerColor {
                 Pos::new(9, 7),
                 Pos::new(8, 7),
             ],
-            Self::Blue => [
+            Self::Yellow => [
                 Pos::new(7, 13),
                 Pos::new(7, 12),
                 Pos::new(7, 11),
@@ -446,7 +447,7 @@ mod tests {
     fn capture_sends_opponent_token_back_to_yard() {
         let mut game = Game::new(2);
         game.players[0].tokens[0] = 4;
-        // Green starts at route index 13; progress 44 puts it on route index 5.
+        // Red starts at route index 13; progress 44 puts it on route index 5.
         game.players[1].tokens[0] = 44;
         game.roll_dice(1).unwrap();
         let report = game.move_token(0).unwrap();
@@ -459,7 +460,7 @@ mod tests {
     fn safe_squares_prevent_capture() {
         let mut game = Game::new(2);
         game.players[0].tokens[0] = 7;
-        // Green progress 47 is on shared route index 8, a safe square.
+        // Red progress 47 is on shared route index 8, a safe square.
         game.players[1].tokens[0] = 47;
         game.roll_dice(1).unwrap();
         let report = game.move_token(0).unwrap();
@@ -474,7 +475,7 @@ mod tests {
         game.roll_dice(1).unwrap();
         game.move_token(3).unwrap();
         assert_eq!(game.phase, Phase::GameOver);
-        assert_eq!(game.winner, Some(PlayerColor::Red));
+        assert_eq!(game.winner, Some(PlayerColor::Blue));
     }
 
     #[test]
