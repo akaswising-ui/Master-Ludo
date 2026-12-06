@@ -98,6 +98,10 @@ public:
         glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         glDisable(GL_DEPTH_TEST);
         glViewport(0,0,width_,height_);
+        if (eglSwapInterval(display_, 1) != EGL_TRUE) {
+            LOGE("Unable to enable EGL vsync: 0x%x", eglGetError());
+        }
+        resetSceneTransform();
         LOGI("Native renderer initialized: %dx%d",width_,height_);
         return true;
     }
@@ -108,6 +112,15 @@ public:
     }
     int width() const { return width_; }
     int height() const { return height_; }
+
+    void setSceneTransform(float offsetX, float alpha) {
+        transformOffsetX_ = offsetX;
+        transformAlpha_ = std::clamp(alpha, 0.0f, 1.0f);
+    }
+    void resetSceneTransform() {
+        transformOffsetX_ = 0.0f;
+        transformAlpha_ = 1.0f;
+    }
 
     void shutdown() {
         if (display_!=EGL_NO_DISPLAY) {
@@ -131,6 +144,7 @@ public:
         eglQuerySurface(display_,surface_,EGL_HEIGHT,&h);
         if (w>0 && h>0) { width_=w; height_=h; }
         glViewport(0,0,width_,height_);
+        resetSceneTransform();
         glClearColor(BG.r,BG.g,BG.b,BG.a);
         glClear(GL_COLOR_BUFFER_BIT);
         vertices_.clear();
@@ -225,7 +239,16 @@ private:
         for(const Glyph& g:f) if(g.c==ch) return g.row;
         return nullptr;
     }
-    void push(Point p,Color c) { vertices_.push_back({p.x,p.y,c.r,c.g,c.b,c.a}); }
+    void push(Point p,Color c) {
+        vertices_.push_back({
+            p.x + transformOffsetX_,
+            p.y,
+            c.r,
+            c.g,
+            c.b,
+            std::clamp(c.a * transformAlpha_, 0.0f, 1.0f)
+        });
+    }
     GLuint compile(GLenum type,const char* source) {
         GLuint shader=glCreateShader(type);
         glShaderSource(shader,1,&source,nullptr);
@@ -265,6 +288,8 @@ private:
     GLuint program_=0,buffer_=0;
     GLint pos_=-1,col_=-1,viewport_=-1;
     int width_=0,height_=0;
+    float transformOffsetX_=0.0f;
+    float transformAlpha_=1.0f;
     std::vector<Vertex> vertices_;
 };
 
@@ -284,6 +309,75 @@ static constexpr std::array<std::array<Point,6>,4> LANES{{
 static constexpr int SAFE[8]={0,8,13,21,26,34,39,47};
 
 struct Layout { float left,top,cell,side; };
+using AnimationClock = std::chrono::steady_clock;
+
+struct TokenMotion {
+    bool active=false;
+    float from=-1.0f;
+    float to=-1.0f;
+    AnimationClock::time_point started{};
+    std::chrono::milliseconds duration{0};
+};
+
+struct GameAnimations {
+    std::array<std::array<TokenMotion,4>,4> tokens{};
+    bool diceActive=false;
+    AnimationClock::time_point diceStarted{};
+};
+
+struct SceneTransition {
+    bool active=false;
+    float direction=1.0f;
+    AnimationClock::time_point started{};
+};
+
+static float clampUnit(float value) {
+    return std::clamp(value,0.0f,1.0f);
+}
+static float easeInOutCubic(float value) {
+    const float t=clampUnit(value);
+    return t<0.5f ? 4.0f*t*t*t : 1.0f-std::pow(-2.0f*t+2.0f,3.0f)*0.5f;
+}
+static float easeOutCubic(float value) {
+    const float t=clampUnit(value);
+    return 1.0f-std::pow(1.0f-t,3.0f);
+}
+static void beginSceneTransition(SceneTransition& transition,float direction,
+                                 AnimationClock::time_point now) {
+    transition.active=true;
+    transition.direction=direction;
+    transition.started=now;
+}
+static bool anyGameAnimationActive(const GameAnimations& animations,
+                                   AnimationClock::time_point now) {
+    for(const auto& player:animations.tokens) for(const TokenMotion& motion:player) {
+        if(motion.active && now-motion.started<motion.duration) return true;
+    }
+    return animations.diceActive &&
+           now-animations.diceStarted<std::chrono::milliseconds(460);
+}
+static void updateGameAnimations(GameAnimations& animations,const MlSnapshot& previous,
+                                 const MlSnapshot& current,AnimationClock::time_point now) {
+    if(previous.phase==2 && current.phase==0) return;
+    for(uint32_t player=0;player<4;player++) for(uint32_t token=0;token<4;token++) {
+        const int32_t from=previous.token_progress[player*4u+token];
+        const int32_t to=current.token_progress[player*4u+token];
+        if(from==to) continue;
+        const int distance=std::abs(to-from);
+        const int durationMs=std::clamp(distance*92,160,820);
+        TokenMotion& motion=animations.tokens[player][token];
+        motion.active=true;
+        motion.from=static_cast<float>(from);
+        motion.to=static_cast<float>(to);
+        motion.started=now;
+        motion.duration=std::chrono::milliseconds(durationMs);
+    }
+    if(current.phase==1 && current.dice>0 &&
+       (previous.phase!=1 || previous.dice!=current.dice)) {
+        animations.diceActive=true;
+        animations.diceStarted=now;
+    }
+}
 static Layout layoutFor(const Renderer& r) {
     float w=static_cast<float>(r.width()),h=static_cast<float>(r.height());
     float side=std::max(220.0f,std::min(w-28.0f,h*.535f));
@@ -296,17 +390,39 @@ static Point yard(uint32_t p,uint32_t t) {
     };
     return v[p&3u][t&3u];
 }
-static Point tokenPosition(const MlSnapshot& s,uint32_t p,uint32_t t,const Layout& b) {
-    int progress=s.token_progress[p*4u+t];
-    Point q{};
-    if(progress<0) q=yard(p,t);
-    else if(progress>=58) {
-        static const Point off[4]={{-.30f,-.30f},{.30f,-.30f},{-.30f,.30f},{.30f,.30f}};
-        return {b.left+b.cell*(7.5f+off[t].x),b.top+b.cell*(7.5f+off[t].y)};
-    } else if(progress<=51) q=TRACK[(p*13u+static_cast<uint32_t>(progress))%52u];
-    else q=LANES[p][static_cast<size_t>(progress-52)];
+static Point lerpPoint(Point from,Point to,float amount) {
+    const float t=clampUnit(amount);
+    return {from.x+(to.x-from.x)*t,from.y+(to.y-from.y)*t};
+}
+
+static Point tokenPositionAtProgress(uint32_t p,uint32_t t,const Layout& b,float progress) {
     static const Point off[4]={{-.15f,-.15f},{.15f,-.15f},{-.15f,.15f},{.15f,.15f}};
-    return {b.left+(q.x+.5f+off[t].x)*b.cell,b.top+(q.y+.5f+off[t].y)*b.cell};
+    static const Point homeOff[4]={{-.30f,-.30f},{.30f,-.30f},{-.30f,.30f},{.30f,.30f}};
+
+    const auto atStep=[&](int step) -> Point {
+        if(step>=58) {
+            return {b.left+b.cell*(7.5f+homeOff[t].x),
+                    b.top+b.cell*(7.5f+homeOff[t].y)};
+        }
+        Point q{};
+        if(step<0) q=yard(p,t);
+        else if(step<=51) q=TRACK[(p*13u+static_cast<uint32_t>(step))%52u];
+        else q=LANES[p][static_cast<size_t>(step-52)];
+        return {b.left+(q.x+.5f+off[t].x)*b.cell,
+                b.top+(q.y+.5f+off[t].y)*b.cell};
+    };
+
+    if(progress<0.0f) {
+        return lerpPoint(atStep(-1),atStep(0),progress+1.0f);
+    }
+    const float bounded=std::clamp(progress,0.0f,58.0f);
+    const int lower=static_cast<int>(std::floor(bounded));
+    const int upper=std::min(58,lower+1);
+    return lerpPoint(atStep(lower),atStep(upper),bounded-static_cast<float>(lower));
+}
+
+static Point tokenPosition(const MlSnapshot& s,uint32_t p,uint32_t t,const Layout& b) {
+    return tokenPositionAtProgress(p,t,b,static_cast<float>(s.token_progress[p*4u+t]));
 }
 static bool hit(Rect r,float x,float y) { return x>=r.x&&y>=r.y&&x<=r.x+r.w&&y<=r.y+r.h; }
 static Rect rollRect(const Renderer& r,const Layout& b) {
@@ -335,7 +451,8 @@ static void drawMenu(Renderer& r,uint32_t count) {
     r.text("ROLL A SIX TO START",25,h*.82f+27,1.7f,MUTED);
 }
 
-static void drawBoard(Renderer& r,const MlSnapshot& s,const Layout& b) {
+static void drawBoard(Renderer& r,const MlSnapshot& s,const Layout& b,
+                      GameAnimations& animations,AnimationClock::time_point now) {
     float l=b.left,t=b.top,c=b.cell;
     r.rect(l-5,t-5,b.side+10,b.side+10,{0,0,0,.25f});
     r.rect(l,t,c*15,c*15,CREAM);
@@ -378,7 +495,22 @@ static void drawBoard(Renderer& r,const MlSnapshot& s,const Layout& b) {
     }
 
     for(uint32_t p=0;p<s.player_count;p++) for(uint32_t k=0;k<4;k++) {
-        Point q=tokenPosition(s,p,k,b); float radius=c*.265f;
+        float animatedProgress=static_cast<float>(s.token_progress[p*4u+k]);
+        TokenMotion& motion=animations.tokens[p][k];
+        if(motion.active) {
+            const float duration=static_cast<float>(std::max<int64_t>(1,motion.duration.count()));
+            const float elapsed=static_cast<float>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(now-motion.started).count());
+            const float t=clampUnit(elapsed/duration);
+            if(t>=1.0f) {
+                animatedProgress=motion.to;
+                motion.active=false;
+            } else {
+                animatedProgress=motion.from+(motion.to-motion.from)*easeInOutCubic(t);
+            }
+        }
+        Point q=tokenPositionAtProgress(p,k,b,animatedProgress);
+        float radius=c*.265f;
         if(p==s.current_player && (s.legal_mask&(1u<<k))) {
             r.circle(q.x,q.y,radius*1.48f,GOLD);
             r.circle(q.x,q.y,radius*1.20f,CREAM);
@@ -390,11 +522,12 @@ static void drawBoard(Renderer& r,const MlSnapshot& s,const Layout& b) {
     }
 }
 
-static void drawGame(Renderer& r,const MlSnapshot& s) {
+static void drawGame(Renderer& r,const MlSnapshot& s,GameAnimations& animations,
+                     AnimationClock::time_point now) {
     Layout b=layoutFor(r); float w=r.width();
     r.text("MASTER LUDO",18,26,2.5f,CREAM);
     r.button(menuRect(r),"MENU",PANEL,CREAM,1.8f);
-    drawBoard(r,s,b);
+    drawBoard(r,s,b,animations,now);
     float py=b.top+b.side+16,ph=std::max(158.0f,r.height()-py-22);
     r.rect(14,py,w-28,ph,PANEL);
     uint32_t p=std::min(s.current_player,3u);
@@ -408,7 +541,24 @@ static void drawGame(Renderer& r,const MlSnapshot& s) {
     } else if(s.phase==1) {
         r.text("TAP A HIGHLIGHTED TOKEN",22,py+51,1.55f,MUTED);
         r.button(rollRect(r,b),"PICK TOKEN",blend(PANEL,CREAM,.14f),CREAM,2.4f);
-        if(s.dice>0) { r.circle(35,py+120,17,CREAM); r.text(std::to_string(s.dice),29,py+111,2.4f,BG); }
+        if(s.dice>0) {
+            int shownDice=s.dice;
+            float pop=1.0f;
+            if(animations.diceActive) {
+                const float elapsed=static_cast<float>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now-animations.diceStarted).count());
+                const float t=clampUnit(elapsed/460.0f);
+                if(t<1.0f) {
+                    shownDice=static_cast<int>(elapsed/52.0f)%6+1;
+                    pop=1.0f+0.18f*std::sin(t*3.14159265f);
+                } else {
+                    animations.diceActive=false;
+                }
+            }
+            const float radius=17.0f*pop;
+            r.circle(35,py+120,radius,CREAM);
+            r.text(std::to_string(shownDice),35-3.0f*pop,py+111-3.0f*pop,2.4f*pop,BG);
+        }
     } else {
         int winner=std::max(0,s.winner);
         r.text("WINNER "+std::string(NAMES[winner]),22,py+51,1.8f,GOLD);
@@ -436,15 +586,30 @@ static int pickToken(const MlSnapshot& s,const Layout& b,float x,float y) {
     return -1;
 }
 static void touch(float x,float y,Renderer& r,MlGame*& game,bool& menu,
-                  uint32_t& players,uint32_t& rng) {
+                  uint32_t& players,uint32_t& rng,GameAnimations& animations,
+                  SceneTransition& transition) {
+    const auto now=AnimationClock::now();
+    if(transition.active && now-transition.started<std::chrono::milliseconds(280)) return;
+    if(anyGameAnimationActive(animations,now)) return;
+
     if(menu) {
         float w=r.width(),h=r.height(),gap=10,bw=(w-56-2*gap)/3,oy=h*.53f;
         for(uint32_t i=0;i<3;i++) if(hit({28+i*(bw+gap),oy,bw,60},x,y)) { players=i+2; return; }
-        if(hit({w*.16f,h*.67f,w*.68f,68},x,y)) { resetGame(game,players); menu=false; }
+        if(hit({w*.16f,h*.67f,w*.68f,68},x,y)) {
+            resetGame(game,players);
+            menu=false;
+            beginSceneTransition(transition,1.0f,now);
+        }
         return;
     }
     if(!game) { menu=true; return; }
-    if(hit(menuRect(r),x,y)) { ml_game_destroy(game); game=nullptr; menu=true; return; }
+    if(hit(menuRect(r),x,y)) {
+        ml_game_destroy(game);
+        game=nullptr;
+        menu=true;
+        beginSceneTransition(transition,-1.0f,now);
+        return;
+    }
     MlSnapshot s{}; if(ml_game_snapshot(game,&s)!=0) return;
     Layout b=layoutFor(r);
     if(s.phase==0 && hit(rollRect(r,b),x,y)) {
@@ -471,7 +636,8 @@ struct NativeState {
 };
 
 static void inputEvents(AInputQueue* q,Renderer& r,MlGame*& game,bool& menu,
-                        uint32_t& players,uint32_t& rng) {
+                        uint32_t& players,uint32_t& rng,GameAnimations& animations,
+                        SceneTransition& transition) {
     if(!q) return;
     AInputEvent* event=nullptr;
     while(AInputQueue_getEvent(q,&event)>=0) {
@@ -479,7 +645,8 @@ static void inputEvents(AInputQueue* q,Renderer& r,MlGame*& game,bool& menu,
         int handled=0;
         if(AInputEvent_getType(event)==AINPUT_EVENT_TYPE_MOTION &&
            (AMotionEvent_getAction(event)&AMOTION_EVENT_ACTION_MASK)==AMOTION_EVENT_ACTION_DOWN) {
-            touch(AMotionEvent_getX(event,0),AMotionEvent_getY(event,0),r,game,menu,players,rng);
+            touch(AMotionEvent_getX(event,0),AMotionEvent_getY(event,0),r,game,menu,
+                  players,rng,animations,transition);
             handled=1;
         }
         AInputQueue_finishEvent(q,event,handled);
@@ -494,6 +661,10 @@ static void renderThread(NativeState* s) {
     bool menu=true;
     uint32_t players=4;
     uint32_t rng=static_cast<uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count())^0xAC17B231u;
+    GameAnimations animations{};
+    SceneTransition transition{};
+    MlSnapshot previousSnapshot{};
+    bool hasPreviousSnapshot=false;
 
     for(;;) {
         ANativeWindow* window=nullptr;
@@ -529,19 +700,52 @@ static void renderThread(NativeState* s) {
         ANativeWindow_release(window);
         if(attached&&looper) {
             (void)ALooper_pollOnce(0,nullptr,nullptr,nullptr);
-            inputEvents(attached,renderer,game,menu,players,rng);
+            inputEvents(attached,renderer,game,menu,players,rng,animations,transition);
         }
         if(ok&&renderer.ready()) {
             renderer.begin();
-            if(menu) drawMenu(renderer,players);
-            else if(game) {
+            const auto now=AnimationClock::now();
+            if(menu) {
+                hasPreviousSnapshot=false;
+                animations=GameAnimations{};
+            }
+
+            if(transition.active) {
+                const float elapsed=static_cast<float>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now-transition.started).count());
+                const float t=clampUnit(elapsed/280.0f);
+                if(t>=1.0f) {
+                    transition.active=false;
+                    renderer.resetSceneTransform();
+                } else {
+                    const float eased=easeOutCubic(t);
+                    const float travel=std::min(84.0f,static_cast<float>(renderer.width())*.15f);
+                    renderer.setSceneTransform(transition.direction*(1.0f-eased)*travel,eased);
+                }
+            }
+
+            if(menu) {
+                drawMenu(renderer,players);
+            } else if(game) {
                 MlSnapshot snapshot{};
-                if(ml_game_snapshot(game,&snapshot)==0) drawGame(renderer,snapshot);
-                else menu=true;
-            } else menu=true;
+                if(ml_game_snapshot(game,&snapshot)==0) {
+                    if(hasPreviousSnapshot) updateGameAnimations(animations,previousSnapshot,snapshot,now);
+                    previousSnapshot=snapshot;
+                    hasPreviousSnapshot=true;
+                    drawGame(renderer,snapshot,animations,now);
+                } else {
+                    menu=true;
+                    hasPreviousSnapshot=false;
+                }
+            } else {
+                menu=true;
+                hasPreviousSnapshot=false;
+            }
+            renderer.resetSceneTransform();
             renderer.finish();
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
     }
 
     renderer.shutdown();
