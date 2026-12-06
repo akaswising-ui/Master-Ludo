@@ -27,6 +27,8 @@ The GitHub Actions workflow cross-compiles Rust for ARM64 and ARMv7, compiles th
 - Three consecutive sixes pass the turn
 - Automatic move when only one token is legal
 - Restart and return to menu
+- Smooth token movement along the board path, animated dice rolls, and sliding/fading menu transitions
+- EGL vertical-sync pacing so rendering follows the display refresh instead of adding a fixed 16 ms sleep after every frame
 
 ## Crash diagnostics
 
