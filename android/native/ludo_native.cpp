@@ -36,10 +36,12 @@ static constexpr Color CREAM{0.97f,0.965f,0.925f,1};
 static constexpr Color MUTED{0.60f,0.67f,0.77f,1};
 static constexpr Color GOLD{1.0f,0.73f,0.20f,1};
 static constexpr std::array<Color,4> COLORS{{
-    {0.88f,0.18f,0.22f,1}, {0.10f,0.62f,0.37f,1},
-    {0.96f,0.69f,0.12f,1}, {0.15f,0.39f,0.84f,1}
+    {0.07f,0.15f,0.55f,1}, {0.91f,0.035f,0.065f,1},
+    {0.045f,0.52f,0.27f,1}, {0.99f,0.88f,0.015f,1}
 }};
-static constexpr const char* NAMES[4] = {"RED","GREEN","YELLOW","BLUE"};
+static constexpr const char* NAMES[4] = {"BLUE","RED","GREEN","YELLOW"};
+static constexpr Color BOARD_WHITE{0.985f,0.985f,0.975f,1};
+static constexpr Color BOARD_LINE{0.055f,0.055f,0.055f,1};
 
 static Color blend(Color a, Color b, float f) {
     return {a.r+(b.r-a.r)*f,a.g+(b.g-a.g)*f,a.b+(b.b-a.b)*f,a.a+(b.a-a.a)*f};
@@ -384,11 +386,13 @@ static Layout layoutFor(const Renderer& r) {
     return {(w-side)*.5f,96.0f,side/15.0f,side};
 }
 static Point yard(uint32_t p,uint32_t t) {
-    static const Point v[4][4]={
-        {{2,2},{4,2},{2,4},{4,4}},{{10,2},{12,2},{10,4},{12,4}},
-        {{10,10},{12,10},{10,12},{12,12}},{{2,10},{4,10},{2,12},{4,12}}
+    static const Point centers[4][4]={
+        {{2,2},{4,2},{2,4},{4,4}},
+        {{11,2},{13,2},{11,4},{13,4}},
+        {{11,11},{13,11},{11,13},{13,13}},
+        {{2,11},{4,11},{2,13},{4,13}}
     };
-    return v[p&3u][t&3u];
+    return centers[p&3u][t&3u];
 }
 static Point lerpPoint(Point from,Point to,float amount) {
     const float t=clampUnit(amount);
@@ -404,9 +408,13 @@ static Point tokenPositionAtProgress(uint32_t p,uint32_t t,const Layout& b,float
             return {b.left+b.cell*(7.5f+homeOff[t].x),
                     b.top+b.cell*(7.5f+homeOff[t].y)};
         }
+        if(step<0) {
+            const Point q=yard(p,t);
+            return {b.left+b.cell*(q.x+off[t].x),
+                    b.top+b.cell*(q.y+off[t].y)};
+        }
         Point q{};
-        if(step<0) q=yard(p,t);
-        else if(step<=51) q=TRACK[(p*13u+static_cast<uint32_t>(step))%52u];
+        if(step<=51) q=TRACK[(p*13u+static_cast<uint32_t>(step))%52u];
         else q=LANES[p][static_cast<size_t>(step-52)];
         return {b.left+(q.x+.5f+off[t].x)*b.cell,
                 b.top+(q.y+.5f+off[t].y)*b.cell};
@@ -451,74 +459,141 @@ static void drawMenu(Renderer& r,uint32_t count) {
     r.text("ROLL A SIX TO START",25,h*.82f+27,1.7f,MUTED);
 }
 
+static void drawSegment(Renderer& r,Point from,Point to,float thickness,Color color) {
+    const float dx=to.x-from.x,dy=to.y-from.y;
+    const float length=std::sqrt(dx*dx+dy*dy);
+    if(length<=0.001f) return;
+    const float nx=-dy/length*(thickness*.5f);
+    const float ny= dx/length*(thickness*.5f);
+    Point a{from.x+nx,from.y+ny};
+    Point b{to.x+nx,to.y+ny};
+    Point c{to.x-nx,to.y-ny};
+    Point d{from.x-nx,from.y-ny};
+    r.triangle(a,b,c,color);
+    r.triangle(a,c,d,color);
+}
+
+static void drawArrow(Renderer& r,Point center,Point direction,float size,Color color) {
+    const float length=std::sqrt(direction.x*direction.x+direction.y*direction.y);
+    if(length<=0.001f) return;
+    const Point dir{direction.x/length,direction.y/length};
+    const Point normal{-dir.y,dir.x};
+    const Point shaftStart{center.x-dir.x*size*.43f,center.y-dir.y*size*.43f};
+    const Point shaftEnd{center.x+dir.x*size*.10f,center.y+dir.y*size*.10f};
+    const Point tip{center.x+dir.x*size*.49f,center.y+dir.y*size*.49f};
+    drawSegment(r,shaftStart,shaftEnd,size*.105f,color);
+    const Point baseA{center.x+dir.x*size*.08f+normal.x*size*.24f,
+                      center.y+dir.y*size*.08f+normal.y*size*.24f};
+    const Point baseB{center.x+dir.x*size*.08f-normal.x*size*.24f,
+                      center.y+dir.y*size*.08f-normal.y*size*.24f};
+    r.triangle(baseA,tip,baseB,color);
+}
+
 static void drawBoard(Renderer& r,const MlSnapshot& s,const Layout& b,
                       GameAnimations& animations,AnimationClock::time_point now) {
-    float l=b.left,t=b.top,c=b.cell;
-    r.rect(l-5,t-5,b.side+10,b.side+10,{0,0,0,.25f});
-    r.rect(l,t,c*15,c*15,CREAM);
-    r.rect(l,t,c*6,c*6,blend(CREAM,COLORS[0],.19f));
-    r.rect(l+c*9,t,c*6,c*6,blend(CREAM,COLORS[1],.19f));
-    r.rect(l+c*9,t+c*9,c*6,c*6,blend(CREAM,COLORS[2],.19f));
-    r.rect(l,t+c*9,c*6,c*6,blend(CREAM,COLORS[3],.19f));
+    const float l=b.left,t=b.top,c=b.cell;
+    const float gridWidth=std::max(1.0f,c*.035f);
+    const float homeBorder=std::max(1.25f,c*.055f);
 
-    const Point base[4]={{1,1},{10,1},{10,10},{1,10}};
-    for(int p=0;p<4;p++) {
-        float x=l+base[p].x*c,y=t+base[p].y*c;
-        r.rect(x,y,c*4,c*4,CREAM);
-        r.outline(x,y,c*4,c*4,1.4f,blend(COLORS[p],CREAM,.25f));
-    }
+    r.rect(l-5,t-5,b.side+10,b.side+10,{0,0,0,.24f});
+    r.rect(l,t,b.side,b.side,BOARD_WHITE);
 
-    for(size_t i=0;i<TRACK.size();i++) {
-        float x=l+TRACK[i].x*c,y=t+TRACK[i].y*c;
-        r.rect(x,y,c,c,CREAM);
-        r.outline(x,y,c,c,.85f,{.77f,.78f,.75f,1});
-        if(std::find(std::begin(SAFE),std::end(SAFE),static_cast<int>(i))!=std::end(SAFE)) {
-            r.circle(x+c*.5f,y+c*.5f,c*.17f,GOLD,12);
-            r.circle(x+c*.5f,y+c*.5f,c*.07f,CREAM,12);
+    const Point homeOrigins[4]={{0,0},{9,0},{9,9},{0,9}};
+    for(uint32_t p=0;p<4;p++) {
+        const float x=l+homeOrigins[p].x*c;
+        const float y=t+homeOrigins[p].y*c;
+        r.rect(x,y,c*6,c*6,COLORS[p]);
+        r.outline(x,y,c*6,c*6,gridWidth,BOARD_LINE);
+
+        const float innerX=x+c;
+        const float innerY=y+c;
+        r.rect(innerX,innerY,c*4,c*4,BOARD_WHITE);
+        r.outline(innerX,innerY,c*4,c*4,homeBorder,BOARD_LINE);
+
+        for(uint32_t token=0;token<4;token++) {
+            const Point center=yard(p,token);
+            const float padX=l+(center.x-.5f)*c;
+            const float padY=t+(center.y-.5f)*c;
+            r.rect(padX,padY,c,c,COLORS[p]);
+            r.outline(padX,padY,c,c,gridWidth,BOARD_LINE);
         }
     }
-    for(int p=0;p<4;p++) for(int i=0;i<6;i++) {
-        Point q=LANES[p][i]; float x=l+q.x*c,y=t+q.y*c;
-        r.rect(x,y,c,c,i==5?COLORS[p]:blend(CREAM,COLORS[p],.48f));
-        r.outline(x,y,c,c,.8f,CREAM);
+
+    for(const Point& square:TRACK) {
+        const float x=l+square.x*c;
+        const float y=t+square.y*c;
+        r.rect(x,y,c,c,BOARD_WHITE);
+        r.outline(x,y,c,c,gridWidth,BOARD_LINE);
     }
 
-    Point center{l+c*7.5f,t+c*7.5f};
-    r.triangle({l+c*6,t+c*6},{l+c*9,t+c*6},center,COLORS[1]);
-    r.triangle({l+c*9,t+c*6},{l+c*9,t+c*9},center,COLORS[2]);
-    r.triangle({l+c*9,t+c*9},{l+c*6,t+c*9},center,COLORS[3]);
-    r.triangle({l+c*6,t+c*9},{l+c*6,t+c*6},center,COLORS[0]);
-    r.circle(center.x,center.y,c*.13f,CREAM,18);
-
-    for(int p=0;p<4;p++) {
-        Point q=TRACK[p*13]; r.rect(l+q.x*c+c*.08f,t+q.y*c+c*.08f,c*.84f,c*.84f,COLORS[p]);
+    for(uint32_t p=0;p<4;p++) {
+        for(uint32_t i=0;i<6;i++) {
+            const Point square=LANES[p][i];
+            const float x=l+square.x*c;
+            const float y=t+square.y*c;
+            r.rect(x,y,c,c,COLORS[p]);
+            r.outline(x,y,c,c,gridWidth,BOARD_LINE);
+        }
     }
 
-    for(uint32_t p=0;p<s.player_count;p++) for(uint32_t k=0;k<4;k++) {
-        float animatedProgress=static_cast<float>(s.token_progress[p*4u+k]);
-        TokenMotion& motion=animations.tokens[p][k];
-        if(motion.active) {
-            const float duration=static_cast<float>(std::max<int64_t>(1,motion.duration.count()));
-            const float elapsed=static_cast<float>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(now-motion.started).count());
-            const float t=clampUnit(elapsed/duration);
-            if(t>=1.0f) {
-                animatedProgress=motion.to;
-                motion.active=false;
-            } else {
-                animatedProgress=motion.from+(motion.to-motion.from)*easeInOutCubic(t);
+    const Point center{l+c*7.5f,t+c*7.5f};
+    const Point topLeft{l+c*6,t+c*6};
+    const Point topRight{l+c*9,t+c*6};
+    const Point bottomRight{l+c*9,t+c*9};
+    const Point bottomLeft{l+c*6,t+c*9};
+
+    r.triangle(topLeft,topRight,center,COLORS[1]);
+    r.triangle(topRight,bottomRight,center,COLORS[2]);
+    r.triangle(bottomRight,bottomLeft,center,COLORS[3]);
+    r.triangle(bottomLeft,topLeft,center,COLORS[0]);
+
+    drawSegment(r,topLeft,center,gridWidth,BOARD_LINE);
+    drawSegment(r,topRight,center,gridWidth,BOARD_LINE);
+    drawSegment(r,bottomRight,center,gridWidth,BOARD_LINE);
+    drawSegment(r,bottomLeft,center,gridWidth,BOARD_LINE);
+    r.outline(l+c*6,t+c*6,c*3,c*3,gridWidth,BOARD_LINE);
+    r.outline(l,t,c*15,c*15,homeBorder,BOARD_LINE);
+
+    const float arrowSize=c*.55f;
+    drawArrow(r,{l+c*.5f,t+c*7.5f},{1,0},arrowSize,BOARD_LINE);
+    drawArrow(r,{l+c*14.5f,t+c*7.5f},{-1,0},arrowSize,BOARD_LINE);
+    drawArrow(r,{l+c*7.5f,t+c*.5f},{0,1},arrowSize,BOARD_LINE);
+    drawArrow(r,{l+c*7.5f,t+c*14.5f},{0,-1},arrowSize,BOARD_LINE);
+
+    const float cornerArrow=c*.43f;
+    drawArrow(r,{l+c*5.82f,t+c*5.82f},{-1,-1},cornerArrow,BOARD_LINE);
+    drawArrow(r,{l+c*9.18f,t+c*5.82f},{1,-1},cornerArrow,BOARD_LINE);
+    drawArrow(r,{l+c*9.18f,t+c*9.18f},{1,1},cornerArrow,BOARD_LINE);
+    drawArrow(r,{l+c*5.82f,t+c*9.18f},{-1,1},cornerArrow,BOARD_LINE);
+
+    for(uint32_t p=0;p<s.player_count;p++) {
+        for(uint32_t k=0;k<4;k++) {
+            float animatedProgress=static_cast<float>(s.token_progress[p*4u+k]);
+            TokenMotion& motion=animations.tokens[p][k];
+            if(motion.active) {
+                const float duration=static_cast<float>(std::max<int64_t>(1,motion.duration.count()));
+                const float elapsed=static_cast<float>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now-motion.started).count());
+                const float progress=clampUnit(elapsed/duration);
+                if(progress>=1.0f) {
+                    animatedProgress=motion.to;
+                    motion.active=false;
+                } else {
+                    animatedProgress=motion.from+(motion.to-motion.from)*easeInOutCubic(progress);
+                }
             }
+
+            const Point token=tokenPositionAtProgress(p,k,b,animatedProgress);
+            const float radius=c*.265f;
+            if(p==s.current_player && (s.legal_mask&(1u<<k))) {
+                r.circle(token.x,token.y,radius*1.48f,GOLD);
+                r.circle(token.x,token.y,radius*1.20f,BOARD_WHITE);
+            }
+            r.circle(token.x+1,token.y+c*.05f,radius,{0,0,0,.25f});
+            r.circle(token.x,token.y,radius,COLORS[p]);
+            r.circle(token.x,token.y,radius*.76f,blend(COLORS[p],BOARD_WHITE,.20f));
+            r.circle(token.x-radius*.18f,token.y-radius*.18f,radius*.18f,{1,1,1,.9f},12);
         }
-        Point q=tokenPositionAtProgress(p,k,b,animatedProgress);
-        float radius=c*.265f;
-        if(p==s.current_player && (s.legal_mask&(1u<<k))) {
-            r.circle(q.x,q.y,radius*1.48f,GOLD);
-            r.circle(q.x,q.y,radius*1.20f,CREAM);
-        }
-        r.circle(q.x+1,q.y+c*.05f,radius,{0,0,0,.23f});
-        r.circle(q.x,q.y,radius,COLORS[p]);
-        r.circle(q.x,q.y,radius*.76f,blend(COLORS[p],CREAM,.22f));
-        r.circle(q.x-radius*.18f,q.y-radius*.18f,radius*.18f,{1,1,1,.85f},12);
     }
 }
 
