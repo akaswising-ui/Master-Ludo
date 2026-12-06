@@ -405,6 +405,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn player_colors_match_the_classic_board_layout() {
+        assert_eq!(
+            PlayerColor::ALL,
+            [
+                PlayerColor::Blue,
+                PlayerColor::Red,
+                PlayerColor::Green,
+                PlayerColor::Yellow
+            ]
+        );
+
+        assert_eq!(PlayerColor::Blue.index(), 0);
+        assert_eq!(PlayerColor::Red.index(), 1);
+        assert_eq!(PlayerColor::Green.index(), 2);
+        assert_eq!(PlayerColor::Yellow.index(), 3);
+
+        assert_eq!(PlayerColor::Blue.home_lane()[0], Pos::new(1, 7));
+        assert_eq!(PlayerColor::Red.home_lane()[0], Pos::new(7, 1));
+        assert_eq!(PlayerColor::Green.home_lane()[0], Pos::new(13, 7));
+        assert_eq!(PlayerColor::Yellow.home_lane()[0], Pos::new(7, 13));
+    }
+
+
+    #[test]
     fn track_has_52_unique_squares() {
         for i in 0..TRACK_LEN {
             for j in (i + 1)..TRACK_LEN {
