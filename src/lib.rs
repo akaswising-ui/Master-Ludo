@@ -427,7 +427,6 @@ mod tests {
         assert_eq!(PlayerColor::Yellow.home_lane()[0], Pos::new(7, 13));
     }
 
-
     #[test]
     fn track_has_52_unique_squares() {
         for i in 0..TRACK_LEN {
