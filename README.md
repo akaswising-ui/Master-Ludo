@@ -20,6 +20,8 @@ The GitHub Actions workflow cross-compiles Rust for ARM64 and ARMv7, compiles th
 
 - 2, 3, or 4 local players (pass-and-play)
 - Four tokens per player
+- Classic 15×15 board matching the supplied reference layout: blue top-left, red top-right, green bottom-right, yellow bottom-left
+- Four square home pads in each base, full-colour home lanes, a four-colour centre, and directional arrows
 - Roll six to leave the yard
 - Safe squares and captures
 - Extra turns for six, captures, and reaching home
